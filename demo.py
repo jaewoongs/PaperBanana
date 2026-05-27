@@ -927,32 +927,50 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                 st.success("ZIP file ready for download!")
             except Exception as e:
                 st.error(f"Failed to create ZIP: {e}")
-    
-    # ==================== TAB 2: Feedback Chat ====================
+
+    # ==================== TAB 2: Refine (unified chat) ====================
     with tab2:
-        st.markdown("### 💬 Feedback Chat — 텍스트 또는 이미지+텍스트로 반복 편집")
-        st.caption("Generate 탭에서 candidate를 보내거나 이미지를 업로드한 뒤, 채팅처럼 수정 지시를 주세요.")
+        st.markdown("### ✨ Refine — 한 채팅에서 편집과 보존 업스케일을 모두")
+        st.caption("Generate 탭에서 candidate를 보내거나 이미지를 업로드한 뒤, ChatGPT처럼 수정 지시를 주거나 🔍 버튼으로 보존 업스케일을 실행하세요.")
 
-        # Adopt an image sent from the Generate tab (resets the conversation)
-        if st.session_state.get("chat_base_image") is not None:
-            st.session_state["chat_active_image"] = st.session_state.pop("chat_base_image")
+        # ---- adopt an image sent from the Generate tab (resets the conversation) ----
+        if st.session_state.get("chat_seed_image") is not None:
+            st.session_state["chat_active_image"] = st.session_state.pop("chat_seed_image")
             st.session_state["chat_history"] = []
-            st.toast("💬 Candidate를 Feedback Chat으로 불러왔습니다.")
+            st.toast("✨ Candidate를 Refine 채팅으로 불러왔습니다.")
 
-        chat_uploaded = st.file_uploader("또는 이미지 업로드로 시작", type=["png", "jpg", "jpeg"], key="chat_uploader")
-        if chat_uploaded is not None and st.button("업로드한 이미지로 시작", key="chat_use_upload"):
-            _img = Image.open(chat_uploaded).convert("RGB")
-            _buf = BytesIO(); _img.save(_buf, format="JPEG", quality=95)
-            st.session_state["chat_active_image"] = _buf.getvalue()
-            st.session_state["chat_history"] = []
-            st.rerun()
-
+        # ---- first-entry fallback uploader (hidden once active is set) ----
         if "chat_active_image" not in st.session_state:
-            st.info("Generate 탭에서 candidate의 '💬 피드백' 버튼을 누르거나, 위에서 이미지를 업로드하세요.")
+            chat_uploaded = st.file_uploader(
+                "또는 이미지 업로드로 시작", type=["png", "jpg", "jpeg"], key="chat_uploader"
+            )
+            if chat_uploaded is not None and st.button("업로드한 이미지로 시작", key="chat_use_upload"):
+                _img = Image.open(chat_uploaded).convert("RGB")
+                _buf = BytesIO()
+                _img.save(_buf, format="JPEG", quality=95)
+                st.session_state["chat_active_image"] = _buf.getvalue()
+                st.session_state["chat_history"] = []
+                st.rerun()
+            st.info("Generate 탭에서 candidate의 '✨ Refine' 버튼을 누르거나, 위에서 이미지를 업로드하세요.")
         else:
-            st.markdown("**현재 이미지 (편집은 이 이미지에 적용됩니다):**")
-            st.image(Image.open(BytesIO(st.session_state["chat_active_image"])), width=320)
+            # ---- sticky header: current active image + global upscale + reset ----
+            head_col1, head_col2, head_col3 = st.columns([3, 1, 1])
+            with head_col1:
+                st.markdown("**현재 이미지 (편집은 이 이미지에 적용됩니다):**")
+                st.image(Image.open(BytesIO(st.session_state["chat_active_image"])), width=320)
+            with head_col2:
+                if st.button("🔍 보존 업스케일", key="chat_upscale_active", use_container_width=True,
+                             help="현재 이미지를 4K로, 내용은 그대로 유지. 결과에 변화 픽셀 오버레이가 함께 표시됨."):
+                    _run_upscale_turn(st.session_state["chat_active_image"])
+                    st.rerun()
+            with head_col3:
+                if st.button("🗑 새 대화", key="chat_reset", use_container_width=True,
+                             help="현재 이미지와 히스토리를 초기화"):
+                    st.session_state.pop("chat_active_image", None)
+                    st.session_state["chat_history"] = []
+                    st.rerun()
 
+            # ---- history rendering ----
             st.session_state.setdefault("chat_history", [])
             for i, turn in enumerate(st.session_state["chat_history"]):
                 with st.chat_message(turn["role"]):
@@ -960,19 +978,70 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                         if turn.get("text"):
                             st.write(turn["text"])
                         if turn.get("ref_image"):
-                            st.image(Image.open(BytesIO(turn["ref_image"])), width=160, caption="첨부 참조 이미지")
-                    else:
-                        if turn.get("image"):
-                            st.image(Image.open(BytesIO(turn["image"])), use_container_width=True)
-                            if st.button("↩️ 이 버전으로 되돌리기", key=f"revert_{i}"):
-                                st.session_state["chat_active_image"] = turn["image"]
-                                st.toast("되돌렸습니다. 다음 편집은 이 버전에 적용됩니다.")
-                                st.rerun()
-                        if turn.get("text"):
+                            st.image(
+                                Image.open(BytesIO(turn["ref_image"])),
+                                width=160,
+                                caption="첨부 참조 이미지",
+                            )
+                    else:  # assistant
+                        kind = turn.get("kind", "edit")
+                        img_bytes = turn.get("image")
+                        if img_bytes:
+                            st.image(
+                                Image.open(BytesIO(img_bytes)),
+                                use_container_width=True,
+                                caption=("🔍 보존 업스케일" if kind == "upscale" else None),
+                            )
+                            # inline diff overlay for upscale turns
+                            if kind == "upscale" and turn.get("source_image"):
+                                src_img = Image.open(BytesIO(turn["source_image"])).convert("RGB")
+                                out_img = Image.open(BytesIO(img_bytes)).convert("RGB")
+                                diff = compute_preservation_diff(src_img, out_img)
+                                st.image(
+                                    Image.open(BytesIO(diff["overlay_png_bytes"])),
+                                    use_container_width=True,
+                                    caption=f"🧪 변화 픽셀 {diff['changed_ratio']*100:.2f}% (빨강=달라진 픽셀)",
+                                )
+
+                            # action row
+                            act_cols = st.columns(3 if kind == "edit" else 2)
+                            with act_cols[0]:
+                                if st.button("↩️ 이 버전으로", key=f"revert_{i}", use_container_width=True):
+                                    st.session_state["chat_active_image"] = img_bytes
+                                    st.toast("이 버전을 active로 설정했습니다.")
+                                    st.rerun()
+                            if kind == "edit":
+                                with act_cols[1]:
+                                    if st.button("🔍 보존 업스케일", key=f"upscale_turn_{i}", use_container_width=True):
+                                        _run_upscale_turn(img_bytes)
+                                        st.rerun()
+                                with act_cols[2]:
+                                    st.download_button(
+                                        "⬇️ Download",
+                                        data=img_bytes,
+                                        file_name=f"refine_turn_{i}.png",
+                                        mime="image/png",
+                                        key=f"dl_{i}",
+                                        use_container_width=True,
+                                    )
+                            else:  # upscale row: revert + download
+                                with act_cols[1]:
+                                    st.download_button(
+                                        "⬇️ Download",
+                                        data=img_bytes,
+                                        file_name=f"upscaled_turn_{i}.png",
+                                        mime="image/png",
+                                        key=f"dl_{i}",
+                                        use_container_width=True,
+                                    )
+                        if turn.get("text") and not img_bytes:
+                            st.error(turn["text"])
+                        elif turn.get("text") and img_bytes and kind == "upscale":
                             st.caption(turn["text"])
 
+            # ---- chat input ----
             user_msg = st.chat_input(
-                "수정할 내용을 입력하세요 (이미지 첨부 가능)",
+                "수정할 내용을 입력하세요 (이미지 첨부 가능). 업스케일은 위의 🔍 버튼을 사용하세요.",
                 accept_file=True,
                 file_type=["png", "jpg", "jpeg"],
             )
@@ -982,31 +1051,56 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                 ref_bytes = None
                 if files:
                     _ref = Image.open(files[0]).convert("RGB")
-                    _rbuf = BytesIO(); _ref.save(_rbuf, format="JPEG", quality=95)
+                    _rbuf = BytesIO()
+                    _ref.save(_rbuf, format="JPEG", quality=95)
                     ref_bytes = _rbuf.getvalue()
 
                 if not instruction.strip() and ref_bytes is None:
                     st.warning("수정 지시를 입력하세요.")
                 else:
                     st.session_state["chat_history"].append(
-                        {"role": "user", "text": instruction, "ref_image": ref_bytes, "image": None}
+                        {
+                            "role": "user",
+                            "text": instruction,
+                            "ref_image": ref_bytes,
+                            "image": None,
+                            "kind": None,
+                            "source_image": None,
+                        }
                     )
                     with st.spinner("편집 중..."):
-                        edited, msg = asyncio.run(refine_image_with_nanoviz(
-                            image_bytes=st.session_state["chat_active_image"],
-                            edit_prompt=instruction or "Apply the change shown in the reference image.",
-                            aspect_ratio=st.session_state.get("chat_aspect_ratio", "16:9"),
-                            image_size="2K",
-                            reference_image_bytes=ref_bytes,
-                        ))
+                        edited, msg = asyncio.run(
+                            refine_image_with_nanoviz(
+                                image_bytes=st.session_state["chat_active_image"],
+                                edit_prompt=instruction
+                                or "Apply the change shown in the reference image.",
+                                aspect_ratio=st.session_state.get("chat_aspect_ratio", "16:9"),
+                                image_size="2K",
+                                reference_image_bytes=ref_bytes,
+                            )
+                        )
                     if edited:
                         st.session_state["chat_active_image"] = edited
                         st.session_state["chat_history"].append(
-                            {"role": "assistant", "text": msg, "ref_image": None, "image": edited}
+                            {
+                                "role": "assistant",
+                                "text": msg,
+                                "ref_image": None,
+                                "image": edited,
+                                "kind": "edit",
+                                "source_image": None,
+                            }
                         )
                     else:
                         st.session_state["chat_history"].append(
-                            {"role": "assistant", "text": msg, "ref_image": None, "image": None}
+                            {
+                                "role": "assistant",
+                                "text": msg,
+                                "ref_image": None,
+                                "image": None,
+                                "kind": "edit",
+                                "source_image": None,
+                            }
                         )
                     st.rerun()
 
