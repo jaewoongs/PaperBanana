@@ -453,7 +453,7 @@ def main():
     st.markdown("AI-powered scientific diagram generation and refinement")
     
     # Create tabs
-    tab1, tab2, tab3 = st.tabs(["📊 Generate Candidates", "💬 Feedback Chat", "🔍 Upscale"])
+    tab1, tab2 = st.tabs(["📊 Generate Candidates", "✨ Refine"])
     
     # ==================== TAB 1: Generate Candidates ====================
     with tab1:
@@ -1010,86 +1010,6 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                         )
                     st.rerun()
 
-    # ==================== TAB 3: Upscale (preserve) ====================
-    with tab3:
-        st.markdown("### 🔍 Upscale (preserve) — 내용을 바꾸지 않고 고해상도화")
-        st.caption("결과를 받은 뒤, 원본과 달라진 픽셀을 빨간색으로 표시해 보존 여부를 검증합니다.")
-
-        up_col1, up_col2, up_col3 = st.columns(3)
-        with up_col1:
-            up_res = st.selectbox("Resolution", ["2K", "4K"], index=1, key="up_res")
-        with up_col2:
-            up_ratio = st.selectbox("Aspect Ratio", ["16:9", "21:9", "3:2", "1:1"], index=0, key="up_ratio")
-        with up_col3:
-            up_extra = st.text_input("추가 메모 (선택)", key="up_extra",
-                help="기본은 '내용 변경 없이 업스케일'입니다. 강조할 보존 포인트가 있으면 적으세요.")
-
-        # Adopt an image sent from the Generate tab (candidate action button)
-        if st.session_state.get("upscale_source_image") is not None:
-            st.session_state["up_active"] = st.session_state.pop("upscale_source_image")
-            st.session_state.pop("up_result", None)
-            st.toast("🔍 Candidate를 업스케일 입력으로 불러왔습니다.")
-
-        up_uploaded = st.file_uploader("또는 이미지 업로드", type=["png", "jpg", "jpeg"], key="up_uploader")
-        if up_uploaded is not None:
-            _img = Image.open(up_uploaded).convert("RGB")
-            _buf = BytesIO(); _img.save(_buf, format="JPEG", quality=95)
-            st.session_state["up_active"] = _buf.getvalue()
-
-        if "up_active" not in st.session_state:
-            st.info("Generate 탭에서 candidate의 '🔍 업스케일' 버튼을 누르거나, 위에서 이미지를 업로드하세요.")
-        else:
-            src_img = Image.open(BytesIO(st.session_state["up_active"])).convert("RGB")
-            st.image(src_img, caption=f"Source ({src_img.size[0]}×{src_img.size[1]})", width=360)
-
-            if st.button("🔍 Upscale (preserve)", type="primary", use_container_width=True):
-                prompt = PRESERVE_UPSCALE_PROMPT
-                if up_extra and up_extra.strip():
-                    prompt += " Additional note: " + up_extra.strip()
-                with st.spinner(f"Upscaling to {up_res} (preserving content)..."):
-                    out_bytes, msg = asyncio.run(refine_image_with_nanoviz(
-                        image_bytes=st.session_state["up_active"],
-                        edit_prompt=prompt,
-                        aspect_ratio=up_ratio,
-                        image_size=up_res,
-                    ))
-                if out_bytes:
-                    st.session_state["up_result"] = out_bytes
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
-
-            if st.session_state.get("up_result"):
-                out_img = Image.open(BytesIO(st.session_state["up_result"])).convert("RGB")
-                diff = compute_preservation_diff(src_img, out_img)
-
-                st.divider()
-                st.markdown("#### 🧪 보존 검증")
-                st.caption("빨간색 = 원본과 달라진 픽셀. 텍스트/라벨이 빨갛게 칠해지면 내용이 변경된 것입니다.")
-                st.image(Image.open(BytesIO(diff["overlay_png_bytes"])), use_container_width=True,
-                         caption=f"변화 픽셀 {diff['changed_ratio'] * 100:.2f}%")
-
-                cmp1, cmp2 = st.columns(2)
-                with cmp1:
-                    st.markdown("**Before**")
-                    st.image(src_img, use_container_width=True)
-                with cmp2:
-                    st.markdown(f"**After ({up_res}, {out_img.size[0]}×{out_img.size[1]})**")
-                    st.image(out_img, use_container_width=True)
-
-                with st.expander("정량 지표 (보조)"):
-                    st.write(f"평균 절대 픽셀 차이(MAD): {diff['mad']:.2f} / 255")
-                    st.write(f"변화 픽셀 비율(>20/255): {diff['changed_ratio'] * 100:.2f}%")
-                    st.caption("MAD는 전체 평균이라 작은 텍스트 깨짐을 못 잡습니다. 위 빨간 오버레이가 주된 검증 신호입니다.")
-
-                st.download_button(
-                    label=f"⬇️ Download {up_res} Image",
-                    data=st.session_state["up_result"],
-                    file_name=f"upscaled_{up_res}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png",
-                    mime="image/png",
-                    use_container_width=True,
-                )
 
 if __name__ == "__main__":
     main()
