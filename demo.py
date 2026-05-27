@@ -175,6 +175,45 @@ PRESERVE_UPSCALE_PROMPT = (
 )
 
 
+def _run_upscale_turn(base_image_bytes: bytes) -> None:
+    """Run a preserve-upscale call and append an 'upscale' turn to chat history.
+
+    Always uses PRESERVE_UPSCALE_PROMPT, 4K, 16:9. Result is NOT adopted as
+    chat_active_image; the user adopts it explicitly via the revert button.
+    """
+    import streamlit as st
+    st.session_state.setdefault("chat_history", [])
+    st.session_state["chat_history"].append(
+        {
+            "role": "user",
+            "text": "[🔍 보존 업스케일 실행]",
+            "ref_image": None,
+            "image": None,
+            "kind": None,
+            "source_image": None,
+        }
+    )
+    with st.spinner("4K로 업스케일 중 (내용 보존)..."):
+        out, msg = asyncio.run(
+            refine_image_with_nanoviz(
+                image_bytes=base_image_bytes,
+                edit_prompt=PRESERVE_UPSCALE_PROMPT,
+                aspect_ratio="16:9",
+                image_size="4K",
+            )
+        )
+    st.session_state["chat_history"].append(
+        {
+            "role": "assistant",
+            "text": msg,
+            "ref_image": None,
+            "image": out,
+            "kind": "upscale",
+            "source_image": base_image_bytes,
+        }
+    )
+
+
 async def refine_image_with_nanoviz(image_bytes, edit_prompt, aspect_ratio="21:9", image_size="2K", reference_image_bytes=None):
     """
     Refine an image using an Image Editing API.
