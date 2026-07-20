@@ -15,3 +15,6 @@ pyyaml
 google-auth
 huggingface_hub
 pymupdf
+fastapi
+uvicorn[standard]
+httpx
