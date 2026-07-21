@@ -40,7 +40,7 @@ from typing import Literal, Optional
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Ensure project root is on sys.path (mirrors skill/run.py)
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -63,6 +63,24 @@ INTERNAL_API_KEY = os.environ.get("INTERNAL_API_KEY", "")
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "3"))
 _job_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
+# Per-request model selection is allow-listed so a caller can't trigger an
+# arbitrary (or expensive) model. Which models are actually usable depends on
+# the API keys configured on THIS server, so the allow-list is operator-owned:
+# override via the ALLOWED_MAIN_MODELS / ALLOWED_IMAGE_GEN_MODELS env vars
+# (comma-separated) as new keys/models are enabled. Defaults match the
+# model_config.yaml defaults so a fresh deploy accepts the same models it runs.
+_DEFAULT_ALLOWED_MAIN = "gemini-3.1-pro-preview"
+_DEFAULT_ALLOWED_IMAGE_GEN = "gemini-3.1-flash-image-preview"
+
+
+def _parse_allowlist(env_var: str, default: str) -> frozenset:
+    raw = os.environ.get(env_var) or default
+    return frozenset(m.strip() for m in raw.split(",") if m.strip())
+
+
+ALLOWED_MAIN_MODELS = _parse_allowlist("ALLOWED_MAIN_MODELS", _DEFAULT_ALLOWED_MAIN)
+ALLOWED_IMAGE_GEN_MODELS = _parse_allowlist("ALLOWED_IMAGE_GEN_MODELS", _DEFAULT_ALLOWED_IMAGE_GEN)
+
 app = FastAPI(title="PaperBanana", version="1.0.0")
 
 
@@ -75,6 +93,29 @@ class GenerateRequest(BaseModel):
     numCandidates: int = Field(3, ge=1, le=20)
     maxCriticRounds: int = Field(3, ge=1, le=5)
     callbackUrl: str
+    # Optional per-request model overrides. When omitted, the server falls back
+    # to its MAIN_MODEL_NAME / IMAGE_GEN_MODEL_NAME env vars, then to the
+    # model_config.yaml defaults. Values are validated against the allow-list.
+    mainModel: Optional[str] = None
+    imageGenModel: Optional[str] = None
+
+    @field_validator("mainModel")
+    @classmethod
+    def _check_main_model(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in ALLOWED_MAIN_MODELS:
+            raise ValueError(
+                f"mainModel '{v}' is not allowed. Allowed: {sorted(ALLOWED_MAIN_MODELS)}"
+            )
+        return v
+
+    @field_validator("imageGenModel")
+    @classmethod
+    def _check_image_gen_model(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in ALLOWED_IMAGE_GEN_MODELS:
+            raise ValueError(
+                f"imageGenModel '{v}' is not allowed. Allowed: {sorted(ALLOWED_IMAGE_GEN_MODELS)}"
+            )
+        return v
 
 
 class GenerateResponse(BaseModel):
@@ -112,9 +153,9 @@ async def _generate_images(req: GenerateRequest) -> list[str]:
         split_name="demo",
         exp_mode=exp_mode,
         retrieval_setting="auto",
-        # env override takes priority; empty -> falls back to model_config.yaml defaults
-        main_model_name=os.environ.get("MAIN_MODEL_NAME", ""),
-        image_gen_model_name=os.environ.get("IMAGE_GEN_MODEL_NAME", ""),
+        # priority: per-request override -> env var -> model_config.yaml defaults
+        main_model_name=req.mainModel or os.environ.get("MAIN_MODEL_NAME", ""),
+        image_gen_model_name=req.imageGenModel or os.environ.get("IMAGE_GEN_MODEL_NAME", ""),
         work_dir=PROJECT_ROOT,
     )
 
@@ -216,6 +257,15 @@ async def _run_job(req: GenerateRequest) -> None:
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
+
+
+@app.get("/models")
+async def models() -> dict:
+    """Expose the allow-listed model choices so callers can populate a picker."""
+    return {
+        "mainModels": sorted(ALLOWED_MAIN_MODELS),
+        "imageGenModels": sorted(ALLOWED_IMAGE_GEN_MODELS),
+    }
 
 
 @app.post("/generate", response_model=GenerateResponse, status_code=202)

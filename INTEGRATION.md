@@ -32,10 +32,29 @@ FastAPI 서버(`server.py`).
   "aspectRatio": "21:9",
   "numCandidates": 3,
   "maxCriticRounds": 3,
-  "callbackUrl": "https://be.example.com/paper-banana/internal/callback"
+  "callbackUrl": "https://be.example.com/paper-banana/internal/callback",
+  "mainModel": "gemini-3.1-pro-preview",            // (선택) 없으면 서버 기본값
+  "imageGenModel": "gemini-3.1-flash-image-preview" // (선택) 없으면 서버 기본값
 }
 ```
 → `202 { "jobId": "uuid" }` (생성은 백그라운드에서 진행)
+
+`mainModel`/`imageGenModel`은 **선택 필드**다. 생략하면 `MAIN_MODEL_NAME`/
+`IMAGE_GEN_MODEL_NAME` env → `model_config.yaml` 기본값 순으로 fallback한다.
+값을 주면 **화이트리스트 검증**을 거치며, 허용되지 않은 모델은 `422`로 거부된다.
+허용 목록은 `GET /models`로 조회한다.
+
+### `GET /models` → 화이트리스트 조회 (인증 불필요)
+```json
+{
+  "mainModels": ["gemini-3.1-pro-preview"],
+  "imageGenModels": ["gemini-3.1-flash-image-preview"]
+}
+```
+허용 목록은 서버 env로 확장한다(콤마 구분):
+`ALLOWED_MAIN_MODELS`, `ALLOWED_IMAGE_GEN_MODELS`. 기본값은 `model_config.yaml`
+기본 모델과 동일. **주의**: 모델을 허용 목록에 넣어도 해당 provider의 API 키
+(예: `OPENROUTER_API_KEY`)가 서버에 없으면 그 job은 `FAILED`로 떨어진다.
 
 완료 시 PaperBanana가 `callbackUrl`로 아래를 POST (헤더 `x-api-key` 포함):
 ```json
